@@ -1,0 +1,1690 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="X-UA-Compatible" content="ie=edge">
+  <title>数独求解器</title>
+
+  <script>
+  /**
+   * 键盘导航：在 9×9 输入格中按方向键时，将焦点移动到相邻格子
+   * @param {Event} evt - 键盘事件
+   * @param {HTMLInputElement} obj - 当前获得焦点的 input 元素
+   * 使用 tabIndex 将 81 个格子映射为 0~80，↑-9 ↓+9 ←-1 →+1
+   */
+  function keygo(evt, obj) {
+    key = window.event ? evt.keyCode : evt.which;
+    var next = obj.tabIndex;
+    var inputs = document.getElementsByTagName("input");
+    if (key == 38) { // ↑ 上一行
+      if (next - 9 >= 0) {
+        inputs[next - 9].select();
+      }
+    }
+    if (key == 40) { // ↓ 下一行
+      if (next + 9 < 81) {
+        inputs[next + 9].select();
+      }
+    }
+    if (key == 37) { // ← 左一格
+      if (next - 1 >= 0) {
+        inputs[next - 1].select();
+      }
+    }
+    if (key == 39) { // → 右一格
+      if (next + 1 < 81) inputs[next + 1].select();
+    }
+  }
+  </script>
+</head>
+<body onload="init();">
+  <!-- 数独表格容器，由下方脚本动态生成 9×9 的 input -->
+  <div id="sodukuTable"></div>
+  <button name="cal" onclick="calculate()">计算</button>
+  <button name="solve" onclick="solveStepByStep()">解题</button>
+  <button name="fun1" onclick="solveFun1()">fun1</button>
+  <button name="fun2" onclick="solveFun2()">fun2 解题</button>
+  <button name="clear" onclick="clearGrid()">清空</button>
+  <br>
+  <span>
+    <!-- 粘贴区：从左到右、从上到下共 81 个数字，空位用 0，非数字字符会被忽略 -->
+    <textarea id="gtxt" cols="19" rows="10">
+020000860
+000100070
+006038010
+000060324
+200901000
+000320098
+370500940
+860400531
+005613700
+</textarea>
+  </span>
+  <button name="paste" onclick="paste()">粘贴</button>
+  <span></span><br>
+  <span id="statusDiv"></span><span id="log"></span>
+  <script src="fun1.js"></script>
+  <script src="fun2.js"></script>
+  <script>
+  // ==================== 全局常量 ====================
+  var maxRow = 9;   // 数独行数
+  var maxCol = 9;   // 数独列数
+  
+  // ==================== 动态生成 9×9 数独输入表格 ====================
+  // 表格带 3×3 宫格粗线：每行/列索引对 3 取模为 0 或 2 时加边框
+  var strTbody = ["<table id='sodukuTable' border='0'><tbody>"];
+  for (var i = 0; i < maxRow; i++) {
+    strTbody.push("<tr>");
+    for (var j = 0; j < maxCol; j++) {
+      strTbody.push(
+        "<td style='border-left:" + (j % 3 == 0 ? 1 : 0) + "px solid black;border-right:" + (j % 3 == 2 ? 1 : 0) +
+        "px solid black;border-top:" + (i % 3 == 0 ? 1 : 0) + "px solid black;border-bottom:" + (i % 3 == 2 ? 1 : 0) +
+        "px solid black;'><input style='width:20px;' tabindex='" + (i * 9 + j) +
+        "' onclick='check(this);' onKeyUp='return keygo(event,this)' type='text' id='input" + (i * 9 + j) +
+        "' name='n" + (i * 9 + j) + "' value='" + i + j + "'></td>"
+      );
+    }
+    strTbody.push("</tr>");
+  }
+  strTbody.push("</tbody></table>");
+
+  // 备用表格结构（未使用）：用于状态展示的 div 表格
+  var sTbody = ["<table border='1'><tbody>"];
+  for (var i = 0; i < maxRow; i++) {
+    sTbody.push("<tr>");
+    for (var j = 0; j < maxCol; j++) {
+      sTbody.push(
+        "<td style='border-left:" + (j % 3 == 0 ? 1 : 0) + "px solid black;border-right:" + (j % 3 == 2 ? 1 : 0) +
+        "px solid black;border-top:" + (i % 3 == 0 ? 1 : 0) + "px solid black;border-bottom:" + (i % 3 == 2 ? 1 : 0) +
+        "px solid black;'><div style='width:25px;height:25px' id='status" + (i * 9 + j) + "' name='div" + i + j + "'></div></td>"
+      );
+    }
+    sTbody.push("</tr>");
+  }
+  sTbody.push("</tbody></table>");
+
+  var obj = document.getElementById("sodukuTable");
+  obj.innerHTML = strTbody.join("");
+  var obj2 = document.getElementById("statusDiv");
+
+  // ==================== 核心数据结构 ====================
+  /** 数独盘面：9×9 二维数组，0 表示空格 */
+  var grid = [
+    [4, 0, 0, 5, 2, 0, 0, 1, 0],
+    [5, 0, 0, 4, 1, 0, 8, 0, 3],
+    [2, 1, 0, 0, 3, 6, 0, 0, 0],
+    [0, 0, 0, 0, 8, 0, 7, 0, 0],
+    [0, 9, 0, 0, 0, 4, 0, 0, 0],
+    [0, 0, 0, 6, 0, 3, 0, 0, 1],
+    [0, 0, 0, 0, 0, 0, 1, 7, 0],
+    [1, 7, 5, 3, 0, 8, 0, 9, 4],
+    [9, 2, 0, 7, 4, 0, 5, 0, 8]
+];
+
+  /**
+   * 候选数信息 candidatNum[i][j]：
+   *   [0] - 该格候选数个数（0 表示已填）
+   *   [1] - 位图：第 k 位为 1 表示数字 k 是候选（1~9 用位 1~9）
+   *   [10] - 当只有一个候选时，记录该候选值，供 setOne 使用
+   */
+  var candidatNum = [];
+  /** 行占用位图：rows[i] 第 k 位为 1 表示第 i 行已有数字 k */
+  var columns = [];
+  /** 列占用位图：columns[j] 第 k 位为 1 表示第 j 列已有数字 k */
+  var rows = [];
+  /** 宫占用位图：blook[b] 表示第 b 个 3×3 宫（从左到右、从上到下 0~8） */
+  var blook = [];
+  /** 回溯栈中“待尝试分支”数量（每次 push 时 +1） */
+  var papers = 0;
+  /** 已废弃的分支数量（每次 pop 时 +1），用于答案唯一性判断 */
+  var discards = 0;
+  /** 是否已成功解出过一版答案 */
+  var success = false;
+  /** 回溯栈：每个元素为 Step 实例，保存当时盘面与“另一分支”的填数 (i,j,n) */
+  var steps = new Array();
+  var log1 = document.getElementById("statusDiv");
+
+  /**
+   * 回溯步骤：保存某一时刻的盘面快照，以及“另一分支”要在 (step[0],step[1]) 填 step[2]
+   * @param {number[][]} current1 - 当前 9×9 盘面
+   * @param {[number,number,number]} arrys - [行i, 列j, 数字n]
+   */
+  function Step(current1, arrys) {
+    this.temp1 = new Array();
+    this.step = [arrys[0], arrys[1], arrys[2]];
+    for (var i = 0; i < 9; i++) {
+      this.temp1[i] = new Array();
+      for (var j = 0; j < 9; j++) {
+        this.temp1[i][j] = current1[i][j];
+      }
+    }
+  }
+
+  out(grid);
+  init();
+  function solveFun1() {
+    let gridstr = document.getElementById("gtxt").value;
+    let a = gridstr.replace(/[^0-9]/g, '');
+    solveSudoku(a);
+  }
+
+  /**
+   * 格式化单条解题日志
+   */
+  function formatFun2LogEntry(entry) {
+    const parts = ["步骤" + entry.步骤 + " | " + entry.方法 + " | 单元格:" + (entry.单元格 || '-') + " | 宫:" + (entry.宫 || '-')];
+    if (entry.候选数变化或填入) parts.push(" " + entry.候选数变化或填入);
+    if (entry.详情) parts.push(" | " + entry.详情);
+    parts.push(" | 验证:" + (entry.验证结果 || '-'));
+    if (entry.触发循环) parts.push(" [触发循环]");
+    return parts.join("");
+  }
+
+  /**
+   * fun2 解题：从粘贴区读取 81 个数字，调用 fun2.js 数独求解器，按步可视化棋盘变化，每步间隔 1000ms 并显示该步实际耗时
+   */
+  function solveFun2() {
+    const gridstr = document.getElementById("gtxt").value;
+    const digits = gridstr.replace(/[^0-9]/g, '');
+    if (digits.length !== 81) {
+      document.getElementById("statusDiv").innerHTML = "请粘贴或输入 81 个数字（0 表示空），当前仅 " + digits.length + " 个数字。";
+      return;
+    }
+    const flat81 = digits.split('').map(Number);
+    const steps = [];
+    const solution = solveSudokuFun2(flat81, {
+      onStep: function (boardGrid, logEntry, durationMs) {
+        steps.push({ board: boardGrid, logEntry: logEntry, durationMs: durationMs });
+      }
+    });
+
+    if (!solution.solved && !solution.finalBoard) {
+      document.getElementById("statusDiv").innerHTML = "fun2 判定该数独无解。";
+    }
+
+    const statusDiv = document.getElementById("statusDiv");
+    const logEl = document.getElementById("log");
+    const stepDelayMs = 1000;
+
+    if (steps.length === 0) {
+      if (solution.solved && solution.finalBoard) out(solution.finalBoard);
+      statusDiv.innerHTML = solution.solved ? "fun2 解题完成（无步骤记录）。" : statusDiv.innerHTML;
+      logEl.innerHTML = "<pre style='max-height:300px;overflow:auto;'>" + solution.log.map(formatFun2LogEntry).join("\n") + "</pre>";
+      return;
+    }
+
+    statusDiv.innerHTML = "解题计算完成，共 " + steps.length + " 步，开始演示（每步间隔 " + stepDelayMs + " ms）...";
+    logEl.innerHTML = "";
+
+    var stepIndex = 0;
+    function showNextStep() {
+      if (stepIndex >= steps.length) {
+        statusDiv.innerHTML = solution.solved ? "fun2 解题完成，共 " + steps.length + " 步。" : "fun2 演示结束，该数独无解。";
+        if (solution.log && solution.log.length) {
+          logEl.innerHTML = "<pre style='max-height:300px;overflow:auto;'>完整日志：\n" + solution.log.map(formatFun2LogEntry).join("\n") + "</pre>";
+        }
+        return;
+      }
+      var step = steps[stepIndex];
+      out(step.board);
+      statusDiv.innerHTML = "步骤 " + (stepIndex + 1) + " / " + steps.length + " | " + (step.logEntry.方法 || "") + " | 该步骤实际所用时间: " + step.durationMs + " ms | 下一步间隔: " + stepDelayMs + " ms";
+      logEl.innerHTML = "<pre style='max-height:300px;overflow:auto;'>" + formatFun2LogEntry(step.logEntry) + "\n\n该步骤实际所用时间: " + step.durationMs + " ms</pre>";
+      stepIndex++;
+      setTimeout(showNextStep, stepDelayMs);
+    }
+    showNextStep();
+  }
+  /**
+   * 将当前分支入栈：记录“若当前尝试失败，可回退到 temp1 并在 (i,j) 填 n 再继续”
+   */
+  function push(current1, i, j, n) {
+    var s = new Step(current1, [i, j, n]);
+    steps.push(s);
+  }
+
+  /**
+   * 回溯出栈：当前路径失败，恢复栈顶保存的盘面，并在该格填上“另一候选”继续
+   * 同时更新调试区 PaperList 的日志
+   */
+  function pop() {
+    var step = steps.pop();
+    discards++;
+    grid = step.temp1;
+    grid[step.step[0]][step.step[1]] = step.step[2];
+    var timeline = document.getElementById('PaperList');
+    if (timeline) {
+      timeline.value += ('discard: [' + discards + ']:[' + papers + ']\n');
+      timeline.scrollTop = timeline.scrollHeight;
+    }
+    return step;
+  }
+
+  /**
+   * 点击某格时高亮同数字：将所有与当前格数字相同的格子背景设为绿色（辅助查看重复）
+   */
+  function check(obj) {
+    if (obj.value == 0) return;
+    for (var i = 0; i < 9; i++) {
+      for (var j = 0; j < 9; j++) {
+        var text = document.getElementById("input" + (i * 9 + j));
+        if (text.value == obj.value) {
+          text.style.background = "green";
+        } else {
+          text.style.background = "";
+        }
+      }
+    }
+  }
+
+  /**
+   * 冲突检测：在 (x,y) 填 num 是否与当前行、列、宫冲突
+   * 使用位图：rows[x]、columns[y]、blook[宫索引] 的第 num 位为 1 表示已占用
+   * @returns {boolean} true=无冲突可填，false=有冲突
+   */
+  function CheckNumInput(array, num, x, y) {
+    var blockIndex = parseInt(x / 3) * 3 + parseInt(y / 3);
+    if ((rows[x] & (1 << num)) == 0 &&
+        (columns[y] & (1 << num)) == 0 &&
+        (blook[blockIndex] & (1 << num)) == 0) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 将内存中的盘面 array 同步到页面上 81 个 input，并返回是否已全部填满
+   * @returns {boolean} true=全部非 0，false=仍有空格
+   */
+  function out(array) {
+    var result = true;
+    for (var i = 0; i < 9; i++) {
+      for (var j = 0; j < 9; j++) {
+        document.getElementById("input" + (i * 9 + j)).value = array[i][j];
+        if (array[i][j] == 0) result = false;
+      }
+    }
+    return result;
+  }
+
+  /**
+   * 单步推理：优先填“唯一候选”格，若无则触发分支选择 choose()
+   * - 若某空格候选数为 0 或唯一候选与当前位图冲突 → 需要回退或报错
+   * - 若某空格候选数为 1 且合法 → 填入并更新位图，返回 true 让外层继续循环
+   * - 若本轮没有可填的“唯一候选” → 调用 choose() 在某个 2 候选或 3 候选格做分支
+   * @returns {boolean} true=本步有进展（填了数或执行了回退），false=无进展或题目错误
+   */
+  function setOne() {
+    var result = false;
+    for (var i = 0; i < 9; i++) {
+      for (var j = 0; j < 9; j++) {
+        if (grid[i][j] == 0 && candidatNum[i][j][0] == 0 ||
+            (candidatNum[i][j][0] == 1 && !CheckNumInput(grid, candidatNum[i][j][10], i, j))) {
+          if (grid[i][j] == 0) {
+            result = false;
+          }
+          if (steps.length > 0) {
+            pop();
+            return true;
+          } else {
+            if (!success) {
+              alert("栈为空 结束！");
+            }
+            return false;
+          }
+        }
+        if (candidatNum[i][j][0] == 1) {
+          grid[i][j] = candidatNum[i][j][10];
+          refreshStat3(candidatNum[i][j][10], i, j);
+          candidatNum[i][j][0] = 0;
+          result = true;
+          continue;
+        }
+      }
+    }
+    if (result == false) {
+      return choose();
+    }
+    return result;
+  }
+
+  /**
+   * 在 (x,y) 填入 num 后，更新行、列、宫的占用位图（该数字标记为已用）
+   */
+  function refreshStat3(num, x, y) {
+    rows[x] |= 1 << num;
+    columns[y] |= 1 << num;
+    blook[parseInt(x / 3) * 3 + parseInt(y / 3)] |= 1 << num;
+  }
+
+  /**
+   * 根据当前 grid 刷新：
+   * 1）行/列/宫占用位图 rows、columns、blook
+   * 2）每个空格的候选数：candidatNum[i][j][0] 个数，[1] 位图，[10] 唯一候选值
+   * @returns {boolean} true=没有空格（全部填满），false=还有空格
+   */
+  function refreshStat() {
+    var over = true;
+    for (var i = 0; i < 9; i++) {
+      rows[i] = 0;
+      columns[i] = 0;
+      blook[i] = 0;
+      for (var j = 0; j < 9; j++) {
+        if (grid[i][j] != 0) {
+          rows[i] |= 1 << grid[i][j];
+        } else {
+          rows[i] &= ~(1 << grid[i][j]);
+        }
+        if (grid[j][i] != 0) {
+          columns[i] |= 1 << grid[j][i];
+        } else {
+          columns[i] &= ~(1 << grid[j][i]);
+        }
+        var bi = parseInt(i / 3) * 3 + parseInt(j / 3);
+        var bj = i % 3 * 3 + j % 3;
+        if (grid[bi][bj] != 0) {
+          blook[i] |= 1 << grid[bi][bj];
+        }
+      }
+    }
+    for (var i = 0; i < 9; i++) {
+      for (var j = 0; j < 9; j++) {
+        if (grid[i][j] != 0) {
+          candidatNum[i][j][0] = 0;
+          continue;
+        }
+        var size = 0;
+        over = false;
+        for (var k = 1; k < 10; k++) {
+          if (CheckNumInput(grid, k, i, j)) {
+            candidatNum[i][j][1] |= 1 << k;
+            candidatNum[i][j][10] = k;
+            size++;
+          } else {
+            candidatNum[i][j][1] &= ~(1 << k);
+          }
+        }
+        candidatNum[i][j][0] = size;
+      }
+    }
+    return over;
+  }
+
+  /**
+   * 计算入口：从页面读取 81 格 → 刷新统计与候选 → 循环 setOne + refreshStat 直到解完或无法继续
+   * 解完后根据 papers 与 discards 判断答案是否唯一：再 pop 一次重新解，若仍能解出则说明不唯一
+   */
+  function calculate() {
+    var start = new Date();
+    for (var i = 0; i < 9; i++) {
+      for (var j = 0; j < 9; j++) {
+        var text = document.getElementById("input" + (i * 9 + j));
+        grid[i][j] = parseInt(text.value) || 0;
+      }
+    }
+
+    refreshStat();
+    out(grid);
+
+    while (true) {
+      var a = setOne();
+      var b = refreshStat();
+      if (!a || b) break;
+    }
+    out(grid);
+    alert("用时：" + (new Date() - start) + "ms");
+    success = true;
+
+    if (papers != discards) {
+      if (steps.length > 0) {
+        pop();
+        while (true) {
+          var a = setOne();
+          var b = refreshStat();
+          if (!a || b) break;
+        }
+        if (b) {
+          alert("答案不唯一！记录！");
+          out(grid);
+        } else {
+          alert("答案唯一！！");
+        }
+      } else {
+        alert("出错 结束！");
+        return false;
+      }
+    }
+  }
+
+  /**
+   * 清空：将 grid 与页面上 81 个 input 全部置 0
+   */
+  function clearGrid() {
+    for (var i = 0; i < 9; i++) {
+      for (var j = 0; j < 9; j++) {
+        grid[i][j] = 0;
+        document.getElementById("input" + (i * 9 + j)).value = grid[i][j];
+      }
+    }
+    out(grid);
+  }
+
+  /**
+   * 初始化 candidatNum 为 9×9×11 的数组，全部置 0（在首次计算前必须调用）
+   */
+  function init() {
+    for (var i = 0; i < 9; i++) {
+      candidatNum[i] = new Array();
+      for (var j = 0; j < 9; j++) {
+        candidatNum[i][j] = new Array();
+        for (var k = 0; k < 11; k++) {
+          candidatNum[i][j][k] = 0;
+        }
+      }
+    }
+  }
+
+  /**
+   * 分支选择（回溯入口）：找一格候选数为 2 或 3，选一个候选填入当前路径，其余候选压栈
+   * 优先找 2 候选格（二元分支），找不到再找 3 候选格（三元分支）
+   * @returns {boolean} true=已建立分支并填了一格，false=没有 2/3 候选格可分支
+   */
+  function choose() {
+    var binarynode = false;
+    for (var i = 0; i < 9; i++) {
+      for (var j = 0; j < 9; j++) {
+        if (candidatNum[i][j][0] == 2) {
+          binarynode = true;
+          var found = -1;
+          for (var k = 1; k < 10; k++) {
+            if ((candidatNum[i][j][1] & (1 << k)) > 0) {
+              if (found > 0) {
+                papers++;
+                var timeline = document.getElementById('PaperList');
+                if (timeline) {
+                  timeline.value += ('add papers:' + papers + ':' + i + ' ' + j + ' ' + k + '\n');
+                  timeline.scrollTop = timeline.scrollHeight;
+                }
+                push(grid, i, j, k);
+              } else {
+                found = k;
+              }
+            }
+          }
+          grid[i][j] = found;
+          candidatNum[i][j][0] = 0;
+          var timeline = document.getElementById('PaperList');
+          if (timeline) {
+            timeline.value += ('TRY CURRENT:' + i + ' ' + j + ' ' + found + '\n');
+            timeline.scrollTop = timeline.scrollHeight;
+          }
+          return true;
+        }
+      }
+    }
+    if (!binarynode) {
+      var timeline = document.getElementById('PaperList');
+      if (timeline) {
+        timeline.value += ('2叉分支未找到!\n');
+        timeline.scrollTop = timeline.scrollHeight;
+      }
+      for (var i = 0; i < 9; i++) {
+        for (var j = 0; j < 9; j++) {
+          if (candidatNum[i][j][0] == 3) {
+            if (timeline) {
+              timeline.value += ('发现3叉分支!\n');
+              timeline.scrollTop = timeline.scrollHeight;
+            }
+            binarynode = true;
+            var found = -1;
+            for (var k = 1; k < 10; k++) {
+              if ((candidatNum[i][j][1] & (1 << k)) > 0) {
+                if (found > 0) {
+                  papers++;
+                  if (timeline) {
+                    timeline.value += ('add papers:' + papers + ':' + i + ' ' + j + ' ' + k + '\n');
+                    timeline.scrollTop = timeline.scrollHeight;
+                  }
+                  push(grid, i, j, k);
+                } else {
+                  found = k;
+                }
+              }
+            }
+            grid[i][j] = found;
+            candidatNum[i][j][0] = 0;
+            if (timeline) {
+              timeline.value += ('TRY CURRENT:' + i + ' ' + j + ' ' + found + '\n');
+              timeline.scrollTop = timeline.scrollHeight;
+            }
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 粘贴：从文本框 gtxt 读取 81 个数字（去掉非数字后），填入 grid 并刷新页面与回溯状态
+   */
+  function paste() {
+    var gridstr = document.getElementById("gtxt").value;
+    var a = gridstr.replace(/[^0-9]/g, '');
+    if (a.length != 81) {
+      alert("数据格式不正确:\n" + gridstr);
+      return;
+    }
+    for (var i = 0; i < 9; i++) {
+      for (var j = 0; j < 9; j++) {
+        grid[i][j] = a.charAt(i * 9 + j);
+        document.getElementById("input" + (i * 9 + j)).value = grid[i][j];
+      }
+    }
+    out(grid);
+    papers = 0;
+    discards = 0;
+    success = false;
+    steps = new Array();
+  }
+
+  // ==================== 逐步解题函数 ====================
+  function solveStepByStep() {
+    // 清空调试日志
+    var timeline = document.getElementById('PaperList');
+    timeline.value = '开始逐步解题...\n';
+    timeline.scrollTop = timeline.scrollHeight;
+
+    // 读取当前网格数据（空单元格按 0 处理，与“计算”一致）
+    for (var i = 0; i < 9; i++) {
+      for (var j = 0; j < 9; j++) {
+        var text = document.getElementById("input" + (i * 9 + j));
+        grid[i][j] = parseInt(text.value, 10) || 0;
+      }
+    }
+
+    // 初始化候选数
+    refreshStat();
+    out(grid);
+
+    var stepCount = 0;
+    var maxSteps = 300; // 每步只填一格时步数较多，防止无限循环
+    var progressMade = true;
+
+    while (progressMade && stepCount < maxSteps) {
+      progressMade = false;
+      stepCount++;
+
+      // 步骤1: 先唯一（唯余 + 唯一候选）
+      if (applyUniqueRules()) {
+        progressMade = true;
+        continue;
+      }
+
+      // 步骤2: 再排除（区块 + 隐性唯一）
+      if (applyExclusionRules()) {
+        progressMade = true;
+        continue;
+      }
+
+      // 步骤3: 多数对
+      if (applyNakedPairs()) {
+        progressMade = true;
+        continue;
+      }
+
+      // 如果没有进展，用原有回溯法完成剩余部分（保证结果正确）
+      if (!progressMade) {
+        timeline.value += '规则无法继续，使用回溯法完成剩余部分...\n';
+        timeline.scrollTop = timeline.scrollHeight;
+        steps = new Array();
+        papers = 0;
+        discards = 0;
+        while (true) {
+          var a = setOne();
+          var b = refreshStat();
+          if (!a || b) break;
+        }
+        progressMade = true; // 本步已用回溯收尾，只做一次
+      }
+    }
+
+    out(grid);
+    timeline.value += '\n解题完成！总共执行了 ' + stepCount + ' 步\n';
+    timeline.scrollTop = timeline.scrollHeight;
+  }
+
+  // 步骤1: 唯一规则（唯余 + 唯一候选）。每次只填一格并立即 refreshStat，避免候选数滞后导致错填
+  function applyUniqueRules() {
+    var timeline = document.getElementById('PaperList');
+
+    // 唯一候选数：只处理第一个找到的，填完即刷新并返回
+    for (var i = 0; i < 9; i++) {
+      for (var j = 0; j < 9; j++) {
+        if (grid[i][j] == 0 && candidatNum[i][j][0] == 1) {
+          for (var k = 1; k < 10; k++) {
+            if ((candidatNum[i][j][1] & (1 << k)) > 0) {
+              grid[i][j] = k;
+              refreshStat3(k, i, j);
+              refreshStat();
+              timeline.value += '唯一候选: (' + (i+1) + ',' + (j+1) + ') 填入 ' + k + '\n';
+              timeline.scrollTop = timeline.scrollHeight;
+              return true;
+            }
+          }
+        }
+      }
+    }
+
+    // 唯余规则：某行/列/宫只差一个数字可填，只填第一个找到的
+    for (var num = 1; num <= 9; num++) {
+      for (var row = 0; row < 9; row++) {
+        var count = 0;
+        var emptyCol = -1;
+        for (var col = 0; col < 9; col++) {
+          if (grid[row][col] == num) { count = -1; break; }
+          if (grid[row][col] == 0 && CheckNumInput(grid, num, row, col)) {
+            count++;
+            emptyCol = col;
+          }
+        }
+        if (count == 1 && emptyCol != -1) {
+          grid[row][emptyCol] = num;
+          refreshStat3(num, row, emptyCol);
+          refreshStat();
+          timeline.value += '唯余规则: 第' + (row+1) + '行只差 ' + num + '，填入 (' + (row+1) + ',' + (emptyCol+1) + ')\n';
+          timeline.scrollTop = timeline.scrollHeight;
+          return true;
+        }
+      }
+
+      for (var col = 0; col < 9; col++) {
+        var count = 0;
+        var emptyRow = -1;
+        for (var row = 0; row < 9; row++) {
+          if (grid[row][col] == num) { count = -1; break; }
+          if (grid[row][col] == 0 && CheckNumInput(grid, num, row, col)) {
+            count++;
+            emptyRow = row;
+          }
+        }
+        if (count == 1 && emptyRow != -1) {
+          grid[emptyRow][col] = num;
+          refreshStat3(num, emptyRow, col);
+          refreshStat();
+          timeline.value += '唯余规则: 第' + (col+1) + '列只差 ' + num + '，填入 (' + (emptyRow+1) + ',' + (col+1) + ')\n';
+          timeline.scrollTop = timeline.scrollHeight;
+          return true;
+        }
+      }
+
+      for (var block = 0; block < 9; block++) {
+        var count = 0;
+        var emptyPos = -1;
+        for (var pos = 0; pos < 9; pos++) {
+          var row = parseInt(block / 3) * 3 + parseInt(pos / 3);
+          var col = (block % 3) * 3 + (pos % 3);
+          if (grid[row][col] == num) { count = -1; break; }
+          if (grid[row][col] == 0 && CheckNumInput(grid, num, row, col)) {
+            count++;
+            emptyPos = pos;
+          }
+        }
+        if (count == 1 && emptyPos != -1) {
+          var row = parseInt(block / 3) * 3 + parseInt(emptyPos / 3);
+          var col = (block % 3) * 3 + (emptyPos % 3);
+          grid[row][col] = num;
+          refreshStat3(num, row, col);
+          refreshStat();
+          timeline.value += '唯余规则: 第' + (block+1) + '宫只差 ' + num + '，填入 (' + (row+1) + ',' + (col+1) + ')\n';
+          timeline.scrollTop = timeline.scrollHeight;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // 步骤2: 排除规则（区块 + 隐性唯一）。隐性唯一每次只填一格并 refreshStat，避免候选数滞后
+  function applyExclusionRules() {
+    var madeProgress = false;
+    var timeline = document.getElementById('PaperList');
+
+    // 隐性唯一：某行/列/宫中某个数字只能在一个格填，只填第一个找到的
+    for (var num = 1; num <= 9; num++) {
+      for (var row = 0; row < 9; row++) {
+        var possibleCols = [];
+        for (var col = 0; col < 9; col++) {
+          if (grid[row][col] == 0 && CheckNumInput(grid, num, row, col)) {
+            possibleCols.push(col);
+          }
+        }
+        if (possibleCols.length == 1) {
+          var col = possibleCols[0];
+          grid[row][col] = num;
+          refreshStat3(num, row, col);
+          refreshStat();
+          timeline.value += '隐性唯一: 第' + (row+1) + '行数字' + num + '只能在第' + (col+1) + '列，填入该位置\n';
+          timeline.scrollTop = timeline.scrollHeight;
+          return true;
+        }
+      }
+
+      for (var col = 0; col < 9; col++) {
+        var possibleRows = [];
+        for (var row = 0; row < 9; row++) {
+          if (grid[row][col] == 0 && CheckNumInput(grid, num, row, col)) {
+            possibleRows.push(row);
+          }
+        }
+        if (possibleRows.length == 1) {
+          var row = possibleRows[0];
+          grid[row][col] = num;
+          refreshStat3(num, row, col);
+          refreshStat();
+          timeline.value += '隐性唯一: 第' + (col+1) + '列数字' + num + '只能在第' + (row+1) + '行，填入该位置\n';
+          timeline.scrollTop = timeline.scrollHeight;
+          return true;
+        }
+      }
+
+      for (var block = 0; block < 9; block++) {
+        var possiblePositions = [];
+        for (var pos = 0; pos < 9; pos++) {
+          var row = parseInt(block / 3) * 3 + parseInt(pos / 3);
+          var col = (block % 3) * 3 + (pos % 3);
+          if (grid[row][col] == 0 && CheckNumInput(grid, num, row, col)) {
+            possiblePositions.push(pos);
+          }
+        }
+        if (possiblePositions.length == 1) {
+          var pos = possiblePositions[0];
+          var row = parseInt(block / 3) * 3 + parseInt(pos / 3);
+          var col = (block % 3) * 3 + (pos % 3);
+          grid[row][col] = num;
+          refreshStat3(num, row, col);
+          refreshStat();
+          timeline.value += '隐性唯一: 第' + (block+1) + '宫数字' + num + '只能在一个位置，填入 (' + (row+1) + ',' + (col+1) + ')\n';
+          timeline.scrollTop = timeline.scrollHeight;
+          return true;
+        }
+      }
+    }
+
+    // 区块排除（Pointing Pairs/Triples）
+    for (var num = 1; num <= 9; num++) {
+      // 宫对行排除
+      for (var block = 0; block < 9; block++) {
+        var blockRow = parseInt(block / 3);
+        var blockCol = block % 3;
+        var possibleRows = [];
+        var possibleCols = [];
+
+        // 找出该宫中该数字可能的位置
+        for (var pos = 0; pos < 9; pos++) {
+          var row = blockRow * 3 + parseInt(pos / 3);
+          var col = blockCol * 3 + (pos % 3);
+          if (grid[row][col] == 0 && CheckNumInput(grid, num, row, col)) {
+            possibleRows.push(parseInt(pos / 3));
+            possibleCols.push(pos % 3);
+          }
+        }
+
+        // 检查是否所有可能位置在同一行
+        if (possibleRows.length >= 2) {
+          var sameRow = possibleRows[0];
+          var allSameRow = true;
+          for (var i = 1; i < possibleRows.length; i++) {
+            if (possibleRows[i] != sameRow) {
+              allSameRow = false;
+              break;
+            }
+          }
+          if (allSameRow) {
+            // 从该行其他宫的对应列中排除该数字
+            var targetRow = blockRow * 3 + sameRow;
+            var excluded = false;
+            for (var col = 0; col < 9; col++) {
+              if (col < blockCol * 3 || col >= (blockCol + 1) * 3) {
+                if (grid[targetRow][col] == 0 && (candidatNum[targetRow][col][1] & (1 << num)) > 0) {
+                  candidatNum[targetRow][col][1] &= ~(1 << num);
+                  candidatNum[targetRow][col][0]--;
+                  excluded = true;
+                }
+              }
+            }
+            if (excluded) {
+              madeProgress = true;
+              timeline.value += '区块排除: 第' + (block+1) + '宫数字' + num + '只在第' + (targetRow+1) + '行，从该行其他宫排除\n';
+              timeline.scrollTop = timeline.scrollHeight;
+            }
+          }
+        }
+
+        // 检查是否所有可能位置在同一列
+        if (possibleCols.length >= 2) {
+          var sameCol = possibleCols[0];
+          var allSameCol = true;
+          for (var i = 1; i < possibleCols.length; i++) {
+            if (possibleCols[i] != sameCol) {
+              allSameCol = false;
+              break;
+            }
+          }
+          if (allSameCol) {
+            // 从该列其他宫的对应行中排除该数字
+            var targetCol = blockCol * 3 + sameCol;
+            var excluded = false;
+            for (var row = 0; row < 9; row++) {
+              if (row < blockRow * 3 || row >= (blockRow + 1) * 3) {
+                if (grid[row][targetCol] == 0 && (candidatNum[row][targetCol][1] & (1 << num)) > 0) {
+                  candidatNum[row][targetCol][1] &= ~(1 << num);
+                  candidatNum[row][targetCol][0]--;
+                  excluded = true;
+                }
+              }
+            }
+            if (excluded) {
+              madeProgress = true;
+              timeline.value += '区块排除: 第' + (block+1) + '宫数字' + num + '只在第' + (targetCol+1) + '列，从该列其他宫排除\n';
+              timeline.scrollTop = timeline.scrollHeight;
+            }
+          }
+        }
+      }
+    }
+
+    return madeProgress;
+  }
+
+  // 步骤3: 裸对规则
+  function applyNakedPairs() {
+    var madeProgress = false;
+    var timeline = document.getElementById('PaperList');
+
+    // 检查行中的裸对
+    for (var row = 0; row < 9; row++) {
+      for (var i = 0; i < 9; i++) {
+        if (grid[row][i] != 0 || candidatNum[row][i][0] != 2) continue;
+
+        for (var j = i + 1; j < 9; j++) {
+          if (grid[row][j] != 0 || candidatNum[row][j][0] != 2) continue;
+
+          // 检查是否是相同的两个候选数
+          if (candidatNum[row][i][1] == candidatNum[row][j][1]) {
+            var pairMask = candidatNum[row][i][1];
+            var excluded = false;
+
+            // 从该行其他格子中移除这两个候选数
+            for (var col = 0; col < 9; col++) {
+              if (col != i && col != j && grid[row][col] == 0) {
+                var oldCount = candidatNum[row][col][0];
+                candidatNum[row][col][1] &= ~pairMask;
+                candidatNum[row][col][0] = 0;
+                for (var bit = 1; bit <= 9; bit++) {
+                  if ((candidatNum[row][col][1] & (1 << bit)) > 0) {
+                    candidatNum[row][col][0]++;
+                  }
+                }
+                if (candidatNum[row][col][0] < oldCount) {
+                  excluded = true;
+                }
+              }
+            }
+
+            if (excluded) {
+              madeProgress = true;
+              // 找出是哪两个数字
+              var num1 = 0, num2 = 0;
+              for (var bit = 1; bit <= 9; bit++) {
+                if ((pairMask & (1 << bit)) > 0) {
+                  if (num1 == 0) num1 = bit;
+                  else num2 = bit;
+                }
+              }
+              timeline.value += '裸对排除: 第' + (row+1) + '行 (' + (i+1) + ',' + (j+1) + ') 构成数字' + num1 + ',' + num2 + '的对，从同行其他格排除\n';
+              timeline.scrollTop = timeline.scrollHeight;
+            }
+          }
+        }
+      }
+    }
+
+    // 检查列中的裸对（类似的逻辑）
+    for (var col = 0; col < 9; col++) {
+      for (var i = 0; i < 9; i++) {
+        if (grid[i][col] != 0 || candidatNum[i][col][0] != 2) continue;
+
+        for (var j = i + 1; j < 9; j++) {
+          if (grid[j][col] != 0 || candidatNum[j][col][0] != 2) continue;
+
+          if (candidatNum[i][col][1] == candidatNum[j][col][1]) {
+            var pairMask = candidatNum[i][col][1];
+            var excluded = false;
+
+            for (var row = 0; row < 9; row++) {
+              if (row != i && row != j && grid[row][col] == 0) {
+                var oldCount = candidatNum[row][col][0];
+                candidatNum[row][col][1] &= ~pairMask;
+                candidatNum[row][col][0] = 0;
+                for (var bit = 1; bit <= 9; bit++) {
+                  if ((candidatNum[row][col][1] & (1 << bit)) > 0) {
+                    candidatNum[row][col][0]++;
+                  }
+                }
+                if (candidatNum[row][col][0] < oldCount) {
+                  excluded = true;
+                }
+              }
+            }
+
+            if (excluded) {
+              madeProgress = true;
+              var num1 = 0, num2 = 0;
+              for (var bit = 1; bit <= 9; bit++) {
+                if ((pairMask & (1 << bit)) > 0) {
+                  if (num1 == 0) num1 = bit;
+                  else num2 = bit;
+                }
+              }
+              timeline.value += '裸对排除: 第' + (col+1) + '列 (' + (i+1) + ',' + (j+1) + ') 构成数字' + num1 + ',' + num2 + '的对，从同列其他格排除\n';
+              timeline.scrollTop = timeline.scrollHeight;
+            }
+          }
+        }
+      }
+    }
+
+    // 检查宫中的裸对（类似的逻辑）
+    for (var block = 0; block < 9; block++) {
+      var blockRow = parseInt(block / 3);
+      var blockCol = block % 3;
+
+      for (var p1 = 0; p1 < 9; p1++) {
+        var r1 = blockRow * 3 + parseInt(p1 / 3);
+        var c1 = blockCol * 3 + (p1 % 3);
+        if (grid[r1][c1] != 0 || candidatNum[r1][c1][0] != 2) continue;
+
+        for (var p2 = p1 + 1; p2 < 9; p2++) {
+          var r2 = blockRow * 3 + parseInt(p2 / 3);
+          var c2 = blockCol * 3 + (p2 % 3);
+          if (grid[r2][c2] != 0 || candidatNum[r2][c2][0] != 2) continue;
+
+          if (candidatNum[r1][c1][1] == candidatNum[r2][c2][1]) {
+            var pairMask = candidatNum[r1][c1][1];
+            var excluded = false;
+
+            for (var pos = 0; pos < 9; pos++) {
+              if (pos != p1 && pos != p2) {
+                var row = blockRow * 3 + parseInt(pos / 3);
+                var col = blockCol * 3 + (pos % 3);
+                if (grid[row][col] == 0) {
+                  var oldCount = candidatNum[row][col][0];
+                  candidatNum[row][col][1] &= ~pairMask;
+                  candidatNum[row][col][0] = 0;
+                  for (var bit = 1; bit <= 9; bit++) {
+                    if ((candidatNum[row][col][1] & (1 << bit)) > 0) {
+                      candidatNum[row][col][0]++;
+                    }
+                  }
+                  if (candidatNum[row][col][0] < oldCount) {
+                    excluded = true;
+                  }
+                }
+              }
+            }
+
+            if (excluded) {
+              madeProgress = true;
+              var num1 = 0, num2 = 0;
+              for (var bit = 1; bit <= 9; bit++) {
+                if ((pairMask & (1 << bit)) > 0) {
+                  if (num1 == 0) num1 = bit;
+                  else num2 = bit;
+                }
+              }
+              timeline.value += '裸对排除: 第' + (block+1) + '宫 (' + (r1+1) + ',' + (c1+1) + ') 和 (' + (r2+1) + ',' + (c2+1) + ') 构成数字' + num1 + ',' + num2 + '的对，从同宫其他格排除\n';
+              timeline.scrollTop = timeline.scrollHeight;
+            }
+          }
+        }
+      }
+    }
+
+    return madeProgress;
+  }
+/**
+ * 数独解题程序 - 9×9数独完整解决方案
+ * 核心特性：基础推理（唯一/排除/多数对）+ 试错回溯（二分法思路）+ 完整解题日志
+ */
+
+// ====================== 基础工具函数 ======================
+/**
+ * 将81位一维数组转换为数独棋盘对象（9×9二维对象数组）
+ * @param {number[]} inputArr - 81个数字组成的一维数组（0代表空）
+ * @returns {object[][]} 9×9的单元格对象数组
+ */
+ function convertToSudokuBoard(inputArr) {
+    if (inputArr.length !== 81) {
+        throw new Error("输入数组必须包含81个数字！");
+    }
+
+    const board = [];
+    const rows = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']; // 行：a-i
+    const cols = [1, 2, 3, 4, 5, 6, 7, 8, 9]; // 列：1-9
+    const palaceNames = ['宫一', '宫二', '宫三', '宫四', '宫五', '宫六', '宫七', '宫八', '宫九'];
+
+    for (let rowIdx = 0; rowIdx < 9; rowIdx++) {
+        const currentRow = [];
+        for (let colIdx = 0; colIdx < 9; colIdx++) {
+            // 计算所属宫：3×3划分，行/列各分3组（0-2,3-5,6-8）
+            const palaceRowGroup = Math.floor(rowIdx / 3); // 行分组：0/1/2
+            const palaceColGroup = Math.floor(colIdx / 3); // 列分组：0/1/2
+            const palaceIdx = palaceRowGroup * 3 + palaceColGroup; // 宫索引：0-8
+
+            // 单元格对象：答案（0为空）、行、列、宫、候选数
+            const cell = {
+                answer: inputArr[rowIdx * 9 + colIdx],
+                row: rows[rowIdx],
+                col: cols[colIdx],
+                palace: palaceNames[palaceIdx],
+                candidates: []
+            };
+
+            // 初始化候选数：非空单元格候选数为空，空单元格初始为1-9
+            if (cell.answer === 0) {
+                cell.candidates = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+            }
+            currentRow.push(cell);
+        }
+        board.push(currentRow);
+    }
+    return board;
+}
+
+/**
+ * 验证数字在指定位置是否合法（同行/同列/同宫无重复）
+ * @param {object[][]} board - 数独棋盘
+ * @param {string} row - 行（a-i）
+ * @param {number} col - 列（1-9）
+ * @param {number} num - 待验证数字
+ * @returns {boolean} 合法返回true，否则false
+ */
+function isNumberValid(board, row, col, num) {
+    const rowIdx = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].indexOf(row);
+    const colIdx = col - 1; // 列1-9转索引0-8
+
+    // 1. 检查同行是否有重复
+    for (let c = 0; c < 9; c++) {
+        if (board[rowIdx][c].answer === num) return false;
+    }
+
+    // 2. 检查同列是否有重复
+    for (let r = 0; r < 9; r++) {
+        if (board[r][colIdx].answer === num) return false;
+    }
+
+    // 3. 检查同宫是否有重复
+    const palaceRowGroup = Math.floor(rowIdx / 3) * 3; // 宫起始行索引
+    const palaceColGroup = Math.floor(colIdx / 3) * 3; // 宫起始列索引
+    for (let r = palaceRowGroup; r < palaceRowGroup + 3; r++) {
+        for (let c = palaceColGroup; c < palaceColGroup + 3; c++) {
+            if (board[r][c].answer === num) return false;
+        }
+    }
+
+    return true;
+}
+
+/**
+ * 更新单元格候选数（移除不合法的候选数）
+ * @param {object[][]} board - 数独棋盘
+ * @returns {void}
+ */
+function updateCandidates(board) {
+    for (let rowIdx = 0; rowIdx < 9; rowIdx++) {
+        for (let colIdx = 0; colIdx < 9; colIdx++) {
+            const cell = board[rowIdx][colIdx];
+            if (cell.answer !== 0) continue; // 非空单元格无需更新候选数
+
+            // 过滤候选数：仅保留合法的数字
+            cell.candidates = cell.candidates.filter(num => 
+                isNumberValid(board, cell.row, cell.col, num)
+            );
+
+            // 候选数仅1个时，验证并填入
+            if (cell.candidates.length === 1) {
+                const num = cell.candidates[0];
+                if (isNumberValid(board, cell.row, cell.col, num)) {
+                    cell.answer = num;
+                    cell.candidates = []; // 清空候选数
+                   解题日志.push({
+                        步骤: 解题日志.length + 1,
+                        方法: "唯一候选数",
+                        单元格: `${cell.row}${cell.col}(${cell.palace})`,
+                        候选数变化: `[${num}] → 清空`,
+                        填入数字: num,
+                        验证结果: "合法",
+                        触发循环: true
+                    });
+                }
+            }
+        }
+    }
+}
+
+// ====================== 核心解题方法 ======================
+/**
+ * 方法1：唯余法（某单元格只有一个数字可填）
+ * @param {object[][]} board - 数独棋盘
+ * @returns {boolean} 是否找到可填数字（找到返回true）
+ */
+function soleCandidateMethod(board) {
+    let found = false;
+    for (let rowIdx = 0; rowIdx < 9; rowIdx++) {
+        for (let colIdx = 0; colIdx < 9; colIdx++) {
+            const cell = board[rowIdx][colIdx];
+            if (cell.answer !== 0) continue;
+
+            // 唯余法核心：统计该位置可填的数字（排除同行/列/宫已填数字）
+            const usedNums = new Set();
+            // 收集同行已填数字
+            board[rowIdx].forEach(c => c.answer !== 0 && usedNums.add(c.answer));
+            // 收集同列已填数字
+            for (let r = 0; r < 9; r++) {
+                board[r][colIdx].answer !== 0 && usedNums.add(board[r][colIdx].answer);
+            }
+            // 收集同宫已填数字
+            const palaceRowGroup = Math.floor(rowIdx / 3) * 3;
+            const palaceColGroup = Math.floor(colIdx / 3) * 3;
+            for (let r = palaceRowGroup; r < palaceRowGroup + 3; r++) {
+                for (let c = palaceColGroup; c < palaceColGroup + 3; c++) {
+                    board[r][c].answer !== 0 && usedNums.add(board[r][c].answer);
+                }
+            }
+
+            // 可填数字 = 1-9 减去已用数字
+            const possibleNums = [1,2,3,4,5,6,7,8,9].filter(n => !usedNums.has(n));
+            if (possibleNums.length === 1) {
+                const num = possibleNums[0];
+                if (isNumberValid(board, cell.row, cell.col, num)) {
+                    cell.answer = num;
+                    cell.candidates = [];
+                    found = true;
+                    解题日志.push({
+                        步骤: 解题日志.length + 1,
+                        方法: "唯余法",
+                        单元格: `${cell.row}${cell.col}(${cell.palace})`,
+                        候选数变化: `唯余 → [${num}]`,
+                        填入数字: num,
+                        验证结果: "合法",
+                        触发循环: true
+                    });
+                }
+            }
+        }
+    }
+    return found;
+}
+
+/**
+ * 方法2：唯一候选数法（某数字在某行/列/宫仅一个位置可填）
+ * @param {object[][]} board - 数独棋盘
+ * @returns {boolean} 是否找到可填数字（找到返回true）
+ */
+function uniqueCandidateMethod(board) {
+    let found = false;
+    // 遍历1-9每个数字
+    for (let num = 1; num <= 9; num++) {
+        // 检查每一行
+        for (let rowIdx = 0; rowIdx < 9; rowIdx++) {
+            const possibleCells = [];
+            // 统计该行中可填该数字的空单元格
+            for (let colIdx = 0; colIdx < 9; colIdx++) {
+                const cell = board[rowIdx][colIdx];
+                if (cell.answer === 0 && isNumberValid(board, cell.row, cell.col, num)) {
+                    possibleCells.push(cell);
+                }
+            }
+            // 仅一个位置可填
+            if (possibleCells.length === 1) {
+                const cell = possibleCells[0];
+                cell.answer = num;
+                cell.candidates = [];
+                found = true;
+                解题日志.push({
+                    步骤: 解题日志.length + 1,
+                    方法: "唯一候选数法（行）",
+                    单元格: `${cell.row}${cell.col}(${cell.palace})`,
+                    候选数变化: `唯一候选 → [${num}]`,
+                    填入数字: num,
+                    验证结果: "合法",
+                    触发循环: true
+                });
+            }
+        }
+
+        // 检查每一列
+        for (let colIdx = 0; colIdx < 9; colIdx++) {
+            const possibleCells = [];
+            for (let rowIdx = 0; rowIdx < 9; rowIdx++) {
+                const cell = board[rowIdx][colIdx];
+                if (cell.answer === 0 && isNumberValid(board, cell.row, cell.col, num)) {
+                    possibleCells.push(cell);
+                }
+            }
+            if (possibleCells.length === 1) {
+                const cell = possibleCells[0];
+                cell.answer = num;
+                cell.candidates = [];
+                found = true;
+                解题日志.push({
+                    步骤: 解题日志.length + 1,
+                    方法: "唯一候选数法（列）",
+                    单元格: `${cell.row}${cell.col}(${cell.palace})`,
+                    候选数变化: `唯一候选 → [${num}]`,
+                    填入数字: num,
+                    验证结果: "合法",
+                    触发循环: true
+                });
+            }
+        }
+
+        // 检查每个宫
+        for (let palaceIdx = 0; palaceIdx < 9; palaceIdx++) {
+            const palaceRowGroup = Math.floor(palaceIdx / 3) * 3;
+            const palaceColGroup = (palaceIdx % 3) * 3;
+            const possibleCells = [];
+            for (let r = palaceRowGroup; r < palaceRowGroup + 3; r++) {
+                for (let c = palaceColGroup; c < palaceColGroup + 3; c++) {
+                    const cell = board[r][c];
+                    if (cell.answer === 0 && isNumberValid(board, cell.row, cell.col, num)) {
+                        possibleCells.push(cell);
+                    }
+                }
+            }
+            if (possibleCells.length === 1) {
+                const cell = possibleCells[0];
+                cell.answer = num;
+                cell.candidates = [];
+                found = true;
+                解题日志.push({
+                    步骤: 解题日志.length + 1,
+                    方法: "唯一候选数法（宫）",
+                    单元格: `${cell.row}${cell.col}(${cell.palace})`,
+                    候选数变化: `唯一候选 → [${num}]`,
+                    填入数字: num,
+                    验证结果: "合法",
+                    触发循环: true
+                });
+            }
+        }
+    }
+    return found;
+}
+
+/**
+ * 方法3：宫排除法（排除某宫的某些位置，缩小候选数范围）
+ * @param {object[][]} board - 数独棋盘
+ * @returns {boolean} 是否找到可填数字（找到返回true）
+ */
+function palaceEliminationMethod(board) {
+    let found = false;
+    // 遍历每个宫
+    for (let palaceIdx = 0; palaceIdx < 9; palaceIdx++) {
+        const palaceRowGroup = Math.floor(palaceIdx / 3) * 3;
+        const palaceColGroup = (palaceIdx % 3) * 3;
+        // 遍历1-9每个数字
+        for (let num = 1; num <= 9; num++) {
+            const possibleCells = [];
+            // 统计该宫中可填该数字的空单元格
+            for (let r = palaceRowGroup; r < palaceRowGroup + 3; r++) {
+                for (let c = palaceColGroup; c < palaceColGroup + 3; c++) {
+                    const cell = board[r][c];
+                    if (cell.answer === 0 && isNumberValid(board, cell.row, cell.col, num)) {
+                        possibleCells.push(cell);
+                    }
+                }
+            }
+            // 仅一个位置可填（隐性唯一）
+            if (possibleCells.length === 1) {
+                const cell = possibleCells[0];
+                cell.answer = num;
+                cell.candidates = [];
+                found = true;
+                解题日志.push({
+                    步骤: 解题日志.length + 1,
+                    方法: "宫排除法",
+                    单元格: `${cell.row}${cell.col}(${cell.palace})`,
+                    候选数变化: `宫排除 → [${num}]`,
+                    填入数字: num,
+                    验证结果: "合法",
+                    触发循环: true
+                });
+            }
+        }
+    }
+    return found;
+}
+
+/**
+ * 方法4：隐性唯一法（某数字在某行/列仅一个位置可填，通过排除实现）
+ * @param {object[][]} board - 数独棋盘
+ * @returns {boolean} 是否找到可填数字（找到返回true）
+ */
+function hiddenSingleMethod(board) {
+    let found = false;
+    // 逻辑与唯一候选数法类似，侧重“排除后隐性唯一”
+    for (let num = 1; num <= 9; num++) {
+        // 检查行
+        for (let rowIdx = 0; rowIdx < 9; rowIdx++) {
+            let count = 0;
+            let targetCell = null;
+            for (let colIdx = 0; colIdx < 9; colIdx++) {
+                const cell = board[rowIdx][colIdx];
+                if (cell.answer === 0 && isNumberValid(board, cell.row, cell.col, num)) {
+                    count++;
+                    targetCell = cell;
+                }
+            }
+            if (count === 1 && targetCell) {
+                targetCell.answer = num;
+                targetCell.candidates = [];
+                found = true;
+                解题日志.push({
+                    步骤: 解题日志.length + 1,
+                    方法: "隐性唯一法（行）",
+                    单元格: `${targetCell.row}${targetCell.col}(${targetCell.palace})`,
+                    候选数变化: `隐性唯一 → [${num}]`,
+                    填入数字: num,
+                    验证结果: "合法",
+                    触发循环: true
+                });
+            }
+        }
+        // 检查列
+        for (let colIdx = 0; colIdx < 9; colIdx++) {
+            let count = 0;
+            let targetCell = null;
+            for (let rowIdx = 0; rowIdx < 9; rowIdx++) {
+                const cell = board[rowIdx][colIdx];
+                if (cell.answer === 0 && isNumberValid(board, cell.row, cell.col, num)) {
+                    count++;
+                    targetCell = cell;
+                }
+            }
+            if (count === 1 && targetCell) {
+                targetCell.answer = num;
+                targetCell.candidates = [];
+                found = true;
+                解题日志.push({
+                    步骤: 解题日志.length + 1,
+                    方法: "隐性唯一法（列）",
+                    单元格: `${targetCell.row}${targetCell.col}(${targetCell.palace})`,
+                    候选数变化: `隐性唯一 → [${num}]`,
+                    填入数字: num,
+                    验证结果: "合法",
+                    触发循环: true
+                });
+            }
+        }
+    }
+    return found;
+}
+
+/**
+ * 方法5：多数对法（数对排除，缩小候选数范围）
+ * @param {object[][]} board - 数独棋盘
+ * @returns {boolean} 是否缩小了候选数范围（找到返回true）
+ */
+function pairEliminationMethod(board) {
+    let found = false;
+    // 简化版数对法：同行/列/宫存在两个单元格仅含相同两个候选数，则排除该行/列/宫其他单元格的这两个候选数
+    for (let rowIdx = 0; rowIdx < 9; rowIdx++) {
+        const rowCells = board[rowIdx];
+        // 收集行内空单元格（候选数长度为2）
+        const pairCells = rowCells.filter(cell => cell.answer === 0 && cell.candidates.length === 2);
+        // 查找数对
+        for (let i = 0; i < pairCells.length; i++) {
+            for (let j = i + 1; j < pairCells.length; j++) {
+                const cellA = pairCells[i];
+                const cellB = pairCells[j];
+                // 两个单元格候选数完全相同（数对）
+                if (JSON.stringify(cellA.candidates) === JSON.stringify(cellB.candidates)) {
+                    const pairNums = cellA.candidates;
+                    // 排除该行其他单元格的这两个候选数
+                    rowCells.forEach(cell => {
+                        if (cell !== cellA && cell !== cellB && cell.answer === 0) {
+                            const oldCandidates = [...cell.candidates];
+                            cell.candidates = cell.candidates.filter(n => !pairNums.includes(n));
+                            if (cell.candidates.length !== oldCandidates.length) {
+                                found = true;
+                                解题日志.push({
+                                    步骤: 解题日志.length + 1,
+                                    方法: "多数对法（行）",
+                                    单元格: `${cell.row}${cell.col}(${cell.palace})`,
+                                    候选数变化: `${oldCandidates} → ${cell.candidates}`,
+                                    填入数字: null,
+                                    验证结果: "数对排除",
+                                    触发循环: true
+                                });
+                                // 排除后候选数仅1个则填入
+                                if (cell.candidates.length === 1) {
+                                    const num = cell.candidates[0];
+                                    if (isNumberValid(board, cell.row, cell.col, num)) {
+                                        cell.answer = num;
+                                        cell.candidates = [];
+                                        解题日志.push({
+                                            步骤: 解题日志.length + 1,
+                                            方法: "多数对法（自动填入）",
+                                            单元格: `${cell.row}${cell.col}(${cell.palace})`,
+                                            候选数变化: `[${num}] → 清空`,
+                                            填入数字: num,
+                                            验证结果: "合法",
+                                            触发循环: true
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+    return found;
+}
+
+/**
+ * 复制数独棋盘（深拷贝，用于快照和回溯）
+ * @param {object[][]} board - 原棋盘
+ * @returns {object[][]} 新棋盘
+ */
+function cloneBoard(board) {
+    return JSON.parse(JSON.stringify(board));
+}
+
+/**
+ * 检查数独是否已解完
+ * @param {object[][]} board - 数独棋盘
+ * @returns {boolean} 解完返回true，否则false
+ */
+function isSolved(board) {
+    for (let row of board) {
+        for (let cell of row) {
+            if (cell.answer === 0) return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * 找到候选数最少的空单元格（试错阶段用）
+ * @param {object[][]} board - 数独棋盘
+ * @returns {object|null} 单元格对象（无空单元格返回null）
+ */
+function findCellWithMinCandidates(board) {
+    let minCell = null;
+    let minCount = 10; // 初始值大于最大候选数9
+    for (let row of board) {
+        for (let cell of row) {
+            if (cell.answer === 0 && cell.candidates.length < minCount) {
+                minCount = cell.candidates.length;
+                minCell = cell;
+            }
+        }
+    }
+    return minCell;
+}
+
+/**
+ * 试错回溯法（二分法思路）
+ * @param {object[][]} board - 数独棋盘
+ * @returns {object[][]} 解出的棋盘（无解返回null）
+ */
+function backtrackSolve(board) {
+    // 基础推理：先执行一轮完整的基础方法
+    let progress = true;
+    while (progress) {
+        updateCandidates(board);
+        const step1 = soleCandidateMethod(board);
+        const step2 = uniqueCandidateMethod(board);
+        const step3 = palaceEliminationMethod(board);
+        const step4 = hiddenSingleMethod(board);
+        const step5 = pairEliminationMethod(board);
+        progress = step1 || step2 || step3 || step4 || step5;
+    }
+
+    // 检查是否已解完
+    if (isSolved(board)) return board;
+
+    // 找到候选数最少的空单元格
+    const targetCell = findCellWithMinCandidates(board);
+    if (!targetCell) return null; // 无解
+
+    // 二分法思路试错：遍历候选数，递归验证
+    const { row, col, candidates } = targetCell;
+    const rowIdx = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].indexOf(row);
+    const colIdx = col - 1;
+
+    解题日志.push({
+        步骤: 解题日志.length + 1,
+        方法: "试错阶段（二分法）",
+        单元格: `${row}${col}(${targetCell.palace})`,
+        候选数变化: `候选数：${candidates.join(',')} → 开始试错`,
+        填入数字: null,
+        验证结果: "触发试错",
+        触发循环: false
+    });
+
+    for (let num of candidates) {
+        if (isNumberValid(board, row, col, num)) {
+            // 复制棋盘快照，试填数字
+            const newBoard = cloneBoard(board);
+            newBoard[rowIdx][colIdx].answer = num;
+            newBoard[rowIdx][colIdx].candidates = [];
+
+            解题日志.push({
+                步骤: 解题日志.length + 1,
+                方法: "试错阶段（试填）",
+                单元格: `${row}${col}(${targetCell.palace})`,
+                候选数变化: `试填 ${num}`,
+                填入数字: num,
+                验证结果: "暂合法",
+                触发循环: false
+            });
+
+            // 递归解题
+            const result = backtrackSolve(newBoard);
+            if (result) return result;
+
+            // 试填失败，回退
+            解题日志.push({
+                步骤: 解题日志.length + 1,
+                方法: "试错阶段（回退）",
+                单元格: `${row}${col}(${targetCell.palace})`,
+                候选数变化: `试填 ${num} 失败，回退`,
+                填入数字: null,
+                验证结果: "矛盾",
+                触发循环: false
+            });
+        }
+    }
+
+    return null; // 所有候选数都试错失败，无解
+}
+
+/**
+ * 数独解题主函数
+ * @param {number[]} inputArr - 81位输入数组
+ * @returns {object} 解题结果（棋盘+日志）
+ */
+function solveSudoku(inputArr) {
+    // 初始化解题日志
+    解题日志 = [];
+    // 转换为棋盘对象
+    let board = convertToSudokuBoard(inputArr);
+    解题日志.push({
+        步骤: 0,
+        方法: "初始化",
+        单元格: "全部",
+        候选数变化: "输入数组转换为9×9棋盘，初始化候选数",
+        填入数字: null,
+        验证结果: "完成",
+        触发循环: false
+    });
+
+    // 执行解题（基础推理+试错回溯）
+    const solvedBoard = backtrackSolve(board);
+
+    // 格式化结果
+    const result = {
+        solved: !!solvedBoard,
+        finalBoard: solvedBoard ? solvedBoard.map(row => row.map(cell => cell.answer)) : null,
+        log: 解题日志
+    };
+
+    return result;
+}
+
+// ====================== 测试用例 ======================
+// 测试用例1：中等难度数独（0为空）
+const testInput = [
+    5, 3, 0, 0, 7, 0, 0, 0, 0,
+    6, 0, 0, 1, 9, 5, 0, 0, 0,
+    0, 9, 8, 0, 0, 0, 0, 6, 0,
+    8, 0, 0, 0, 6, 0, 0, 0, 3,
+    4, 0, 0, 8, 0, 3, 0, 0, 1,
+    7, 0, 0, 0, 2, 0, 0, 0, 6,
+    0, 6, 0, 0, 0, 0, 2, 8, 0,
+    0, 0, 0, 4, 1, 9, 0, 0, 5,
+    0, 0, 0, 0, 8, 0, 0, 7, 9
+];
+
+// 执行解题
+const solution = solveSudoku(testInput);
+
+// 输出结果
+console.log("===== 数独解题结果 =====");
+if (solution.solved) {
+    console.log("最终数独答案（9×9）：");
+    solution.finalBoard.forEach((row, idx) => {
+        console.log(`行${['a','b','c','d','e','f','g','h','i'][idx]}: ${row.join(' ')}`);
+    });
+} else {
+    console.log("该数独无解！");
+}
+
+console.log("\n===== 解题思路日志 =====");
+solution.log.forEach(log => {
+    console.log(`步骤${log.步骤} | 方法：${log.方法} | 单元格：${log.单元格} | 填入：${log.填入数字 || '-'} | 验证：${log.验证结果}`);
+    if (log.候选数变化) console.log(`      候选数变化：${log.候选数变化}`);
+    console.log("------------------------");
+});
+  </script>
+
+  <span>
+    <textarea id="PaperList" cols="30" rows="20" style="position:absolute;left:550px;"></textarea>
+  </span>
+</body>
+</html>
