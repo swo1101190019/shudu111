@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="X-UA-Compatible" content="ie=edge">
-  <title>数独求解器</title>
+  <title>test</title>
 
   <script>
   /**
@@ -897,158 +897,102 @@
     return madeProgress;
   }
 
-  // 步骤3: 裸对规则
+  /**
+   * 获取指定单元（行/列/宫）的 9 个格坐标，用于统一处理裸对
+   * @param {string} kind - 'row' | 'col' | 'block'
+   * @param {number} index - 行号/列号/宫号 (0~8)
+   * @returns {number[][]} 9 个 [r,c] 坐标
+   */
+  function getUnitCells(kind, index) {
+    var cells = [];
+    var i, j;
+    if (kind === 'row') {
+      for (j = 0; j < 9; j++) cells.push([index, j]);
+    } else if (kind === 'col') {
+      for (i = 0; i < 9; i++) cells.push([i, index]);
+    } else {
+      var br = Math.floor(index / 3) * 3, bc = (index % 3) * 3;
+      for (i = 0; i < 3; i++)
+        for (j = 0; j < 3; j++)
+          cells.push([br + i, bc + j]);
+    }
+    return cells;
+  }
+
+  /**
+   * 根据候选位图重算该格候选个数（仅更新 [0]）
+   */
+  function recountCandidates(r, c) {
+    var count = 0;
+    for (var bit = 1; bit <= 9; bit++) {
+      if ((candidatNum[r][c][1] & (1 << bit)) > 0) count++;
+    }
+    candidatNum[r][c][0] = count;
+  }
+
+  /**
+   * 在单个单元（行/列/宫）内应用裸对规则：找到候选数相同的两格，从同单元其余格排除该两个候选
+   * @param {number[][]} cells - 9 个 [r,c] 坐标
+   * @param {string} unitLabel - 如 "第3行" "第5列" "第2宫"
+   * @param {HTMLTextAreaElement} timeline - 调试区
+   * @returns {boolean} 是否在本单元内发生了排除
+   */
+  function applyNakedPairsInUnit(cells, unitLabel, timeline) {
+    var madeProgress = false;
+    for (var p1 = 0; p1 < 9; p1++) {
+      var r1 = cells[p1][0], c1 = cells[p1][1];
+      if (grid[r1][c1] != 0 || candidatNum[r1][c1][0] != 2) continue;
+
+      for (var p2 = p1 + 1; p2 < 9; p2++) {
+        var r2 = cells[p2][0], c2 = cells[p2][1];
+        if (grid[r2][c2] != 0 || candidatNum[r2][c2][0] != 2) continue;
+        if (candidatNum[r1][c1][1] !== candidatNum[r2][c2][1]) continue;
+
+        var pairMask = candidatNum[r1][c1][1];
+        var excluded = false;
+
+        for (var pos = 0; pos < 9; pos++) {
+          if (pos === p1 || pos === p2) continue;
+          var r = cells[pos][0], c = cells[pos][1];
+          if (grid[r][c] != 0) continue;
+          var oldCount = candidatNum[r][c][0];
+          candidatNum[r][c][1] &= ~pairMask;
+          recountCandidates(r, c);
+          if (candidatNum[r][c][0] < oldCount) excluded = true;
+        }
+
+        if (excluded) {
+          madeProgress = true;
+          var num1 = 0, num2 = 0;
+          for (var bit = 1; bit <= 9; bit++) {
+            if ((pairMask & (1 << bit)) > 0) {
+              if (num1 === 0) num1 = bit; else num2 = bit;
+            }
+          }
+          var msg = '裸对排除: ' + unitLabel + ' (' + (r1 + 1) + ',' + (c1 + 1) + ') 和 (' + (r2 + 1) + ',' + (c2 + 1) + ') 构成数字' + num1 + ',' + num2 + '的对，从同单元其他格排除\n';
+          timeline.value += msg;
+          timeline.scrollTop = timeline.scrollHeight;
+        }
+      }
+    }
+    return madeProgress;
+  }
+
+  // 步骤3: 裸对规则（行、列、宫统一走单元函数）
   function applyNakedPairs() {
     var madeProgress = false;
     var timeline = document.getElementById('PaperList');
+    if (!timeline) return false;
 
-    // 检查行中的裸对
-    for (var row = 0; row < 9; row++) {
-      for (var i = 0; i < 9; i++) {
-        if (grid[row][i] != 0 || candidatNum[row][i][0] != 2) continue;
-
-        for (var j = i + 1; j < 9; j++) {
-          if (grid[row][j] != 0 || candidatNum[row][j][0] != 2) continue;
-
-          // 检查是否是相同的两个候选数
-          if (candidatNum[row][i][1] == candidatNum[row][j][1]) {
-            var pairMask = candidatNum[row][i][1];
-            var excluded = false;
-
-            // 从该行其他格子中移除这两个候选数
-            for (var col = 0; col < 9; col++) {
-              if (col != i && col != j && grid[row][col] == 0) {
-                var oldCount = candidatNum[row][col][0];
-                candidatNum[row][col][1] &= ~pairMask;
-                candidatNum[row][col][0] = 0;
-                for (var bit = 1; bit <= 9; bit++) {
-                  if ((candidatNum[row][col][1] & (1 << bit)) > 0) {
-                    candidatNum[row][col][0]++;
-                  }
-                }
-                if (candidatNum[row][col][0] < oldCount) {
-                  excluded = true;
-                }
-              }
-            }
-
-            if (excluded) {
-              madeProgress = true;
-              // 找出是哪两个数字
-              var num1 = 0, num2 = 0;
-              for (var bit = 1; bit <= 9; bit++) {
-                if ((pairMask & (1 << bit)) > 0) {
-                  if (num1 == 0) num1 = bit;
-                  else num2 = bit;
-                }
-              }
-              timeline.value += '裸对排除: 第' + (row+1) + '行 (' + (i+1) + ',' + (j+1) + ') 构成数字' + num1 + ',' + num2 + '的对，从同行其他格排除\n';
-              timeline.scrollTop = timeline.scrollHeight;
-            }
-          }
-        }
-      }
+    var row, col, block;
+    for (row = 0; row < 9; row++) {
+      if (applyNakedPairsInUnit(getUnitCells('row', row), '第' + (row + 1) + '行', timeline)) madeProgress = true;
     }
-
-    // 检查列中的裸对（类似的逻辑）
-    for (var col = 0; col < 9; col++) {
-      for (var i = 0; i < 9; i++) {
-        if (grid[i][col] != 0 || candidatNum[i][col][0] != 2) continue;
-
-        for (var j = i + 1; j < 9; j++) {
-          if (grid[j][col] != 0 || candidatNum[j][col][0] != 2) continue;
-
-          if (candidatNum[i][col][1] == candidatNum[j][col][1]) {
-            var pairMask = candidatNum[i][col][1];
-            var excluded = false;
-
-            for (var row = 0; row < 9; row++) {
-              if (row != i && row != j && grid[row][col] == 0) {
-                var oldCount = candidatNum[row][col][0];
-                candidatNum[row][col][1] &= ~pairMask;
-                candidatNum[row][col][0] = 0;
-                for (var bit = 1; bit <= 9; bit++) {
-                  if ((candidatNum[row][col][1] & (1 << bit)) > 0) {
-                    candidatNum[row][col][0]++;
-                  }
-                }
-                if (candidatNum[row][col][0] < oldCount) {
-                  excluded = true;
-                }
-              }
-            }
-
-            if (excluded) {
-              madeProgress = true;
-              var num1 = 0, num2 = 0;
-              for (var bit = 1; bit <= 9; bit++) {
-                if ((pairMask & (1 << bit)) > 0) {
-                  if (num1 == 0) num1 = bit;
-                  else num2 = bit;
-                }
-              }
-              timeline.value += '裸对排除: 第' + (col+1) + '列 (' + (i+1) + ',' + (j+1) + ') 构成数字' + num1 + ',' + num2 + '的对，从同列其他格排除\n';
-              timeline.scrollTop = timeline.scrollHeight;
-            }
-          }
-        }
-      }
+    for (col = 0; col < 9; col++) {
+      if (applyNakedPairsInUnit(getUnitCells('col', col), '第' + (col + 1) + '列', timeline)) madeProgress = true;
     }
-
-    // 检查宫中的裸对（类似的逻辑）
-    for (var block = 0; block < 9; block++) {
-      var blockRow = parseInt(block / 3);
-      var blockCol = block % 3;
-
-      for (var p1 = 0; p1 < 9; p1++) {
-        var r1 = blockRow * 3 + parseInt(p1 / 3);
-        var c1 = blockCol * 3 + (p1 % 3);
-        if (grid[r1][c1] != 0 || candidatNum[r1][c1][0] != 2) continue;
-
-        for (var p2 = p1 + 1; p2 < 9; p2++) {
-          var r2 = blockRow * 3 + parseInt(p2 / 3);
-          var c2 = blockCol * 3 + (p2 % 3);
-          if (grid[r2][c2] != 0 || candidatNum[r2][c2][0] != 2) continue;
-
-          if (candidatNum[r1][c1][1] == candidatNum[r2][c2][1]) {
-            var pairMask = candidatNum[r1][c1][1];
-            var excluded = false;
-
-            for (var pos = 0; pos < 9; pos++) {
-              if (pos != p1 && pos != p2) {
-                var row = blockRow * 3 + parseInt(pos / 3);
-                var col = blockCol * 3 + (pos % 3);
-                if (grid[row][col] == 0) {
-                  var oldCount = candidatNum[row][col][0];
-                  candidatNum[row][col][1] &= ~pairMask;
-                  candidatNum[row][col][0] = 0;
-                  for (var bit = 1; bit <= 9; bit++) {
-                    if ((candidatNum[row][col][1] & (1 << bit)) > 0) {
-                      candidatNum[row][col][0]++;
-                    }
-                  }
-                  if (candidatNum[row][col][0] < oldCount) {
-                    excluded = true;
-                  }
-                }
-              }
-            }
-
-            if (excluded) {
-              madeProgress = true;
-              var num1 = 0, num2 = 0;
-              for (var bit = 1; bit <= 9; bit++) {
-                if ((pairMask & (1 << bit)) > 0) {
-                  if (num1 == 0) num1 = bit;
-                  else num2 = bit;
-                }
-              }
-              timeline.value += '裸对排除: 第' + (block+1) + '宫 (' + (r1+1) + ',' + (c1+1) + ') 和 (' + (r2+1) + ',' + (c2+1) + ') 构成数字' + num1 + ',' + num2 + '的对，从同宫其他格排除\n';
-              timeline.scrollTop = timeline.scrollHeight;
-            }
-          }
-        }
-      }
+    for (block = 0; block < 9; block++) {
+      if (applyNakedPairsInUnit(getUnitCells('block', block), '第' + (block + 1) + '宫', timeline)) madeProgress = true;
     }
 
     return madeProgress;

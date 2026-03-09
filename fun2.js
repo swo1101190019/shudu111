@@ -96,6 +96,8 @@ class SudokuBoard {
         cell.candidates = DIGITS.filter(n => !used.has(n));
       }
     }
+
+    
   }
 
   /** 快照当前棋盘（含候选数），用于试错回退 */
@@ -371,6 +373,351 @@ function applyNakedPair(board, logStep) {
   return { applied: false };
 }
 
+// ==================== 进阶解题方法：裸三元/四元、隐性数对/三元、X-Wing、Swordfish ====================
+
+/**
+ * 裸三元组：同一单元内 3 格合起来只含 3 种候选，则从该单元其余格排除这 3 个数
+ */
+function applyNakedTriple(board, logStep) {
+  const tryUnit = (cells, unitName) => {
+    const empty = cells.filter(c => !c.isFilled);
+    if (empty.length < 3) return false;
+    for (let a = 0; a < empty.length; a++) {
+      for (let b = a + 1; b < empty.length; b++) {
+        for (let c = b + 1; c < empty.length; c++) {
+          const ca = empty[a], cb = empty[b], cc = empty[c];
+          const union = new Set([...ca.candidates, ...cb.candidates, ...cc.candidates]);
+          if (union.size !== 3) continue;
+          const nums = [...union];
+          const toRemove = cells.filter(cell => !cell.isFilled && cell !== ca && cell !== cb && cell !== cc &&
+            (cell.candidates.some(n => nums.includes(n))));
+          if (toRemove.length === 0) continue;
+          let changed = false;
+          for (const cell of toRemove) {
+            const before = cell.candidates.length;
+            cell.candidates = cell.candidates.filter(n => !nums.includes(n));
+            if (cell.candidates.length < before) changed = true;
+          }
+          if (changed && logStep) {
+            logStep('裸三元组', [ca, cb, cc].map(x => `${x.row}${x.col}`).join(','), ca.box,
+              `从${unitName}其他格排除 ${nums.join(',')}`, `裸三元组：${unitName}中三格仅候选 ${nums.join(',')}，从同单元其他格排除`, false);
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+  for (let i = 0; i < 9; i++) {
+    if (tryUnit(board.cells[i].slice(), `第${ROW_LETTERS[i]}行`)) return { applied: true };
+  }
+  for (let j = 0; j < 9; j++) {
+    const colCells = Array.from({ length: 9 }, (_, i) => board.cells[i][j]);
+    if (tryUnit(colCells, `第${j + 1}列`)) return { applied: true };
+  }
+  for (let bi = 0; bi < 9; bi++) {
+    if (tryUnit(board.getBoxCells(bi), BOX_NAMES[bi])) return { applied: true };
+  }
+  return { applied: false };
+}
+
+/**
+ * 裸四元组：同一单元内 4 格合起来只含 4 种候选，则从该单元其余格排除这 4 个数
+ */
+function applyNakedQuad(board, logStep) {
+  const tryUnit = (cells, unitName) => {
+    const empty = cells.filter(c => !c.isFilled);
+    if (empty.length < 4) return false;
+    for (let a = 0; a < empty.length; a++) {
+      for (let b = a + 1; b < empty.length; b++) {
+        for (let c = b + 1; c < empty.length; c++) {
+          for (let d = c + 1; d < empty.length; d++) {
+            const cels = [empty[a], empty[b], empty[c], empty[d]];
+            const union = new Set(cels.flatMap(cell => cell.candidates));
+            if (union.size !== 4) continue;
+            const nums = [...union];
+            const toRemove = cells.filter(cell => !cell.isFilled && !cels.includes(cell) &&
+              cell.candidates.some(n => nums.includes(n)));
+            if (toRemove.length === 0) continue;
+            let changed = false;
+            for (const cell of toRemove) {
+              const before = cell.candidates.length;
+              cell.candidates = cell.candidates.filter(n => !nums.includes(n));
+              if (cell.candidates.length < before) changed = true;
+            }
+            if (changed && logStep) {
+              logStep('裸四元组', cels.map(x => `${x.row}${x.col}`).join(','), cels[0].box,
+                `从${unitName}其他格排除 ${nums.join(',')}`, `裸四元组：${unitName}中四格仅候选 ${nums.join(',')}，从同单元其他格排除`, false);
+              return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  };
+  for (let i = 0; i < 9; i++) {
+    if (tryUnit(board.cells[i].slice(), `第${ROW_LETTERS[i]}行`)) return { applied: true };
+  }
+  for (let j = 0; j < 9; j++) {
+    const colCells = Array.from({ length: 9 }, (_, i) => board.cells[i][j]);
+    if (tryUnit(colCells, `第${j + 1}列`)) return { applied: true };
+  }
+  for (let bi = 0; bi < 9; bi++) {
+    if (tryUnit(board.getBoxCells(bi), BOX_NAMES[bi])) return { applied: true };
+  }
+  return { applied: false };
+}
+
+/**
+ * 隐性数对：同一单元内某两个数字只出现在相同的两格，则这两格只保留这两个候选
+ */
+function applyHiddenPair(board, logStep) {
+  const tryUnit = (cells, unitName) => {
+    const empty = cells.filter(c => !c.isFilled);
+    if (empty.length < 2) return false;
+    for (const d1 of DIGITS) {
+      const pos1 = empty.filter(c => c.candidates.includes(d1));
+      if (pos1.length !== 2) continue;
+      for (const d2 of DIGITS) {
+        if (d2 <= d1) continue;
+        const pos2 = empty.filter(c => c.candidates.includes(d2));
+        if (pos2.length !== 2) continue;
+        const id = (c) => c._ri * 9 + c._ci;
+        const set1 = new Set(pos1.map(id)), set2 = new Set(pos2.map(id));
+        if (set1.size !== 2 || set2.size !== 2 || [...set1].some(x => !set2.has(x))) continue;
+        const [ca, cb] = pos1;
+        const only = new Set([d1, d2]);
+        const need = [...ca.candidates, ...cb.candidates].some(n => !only.has(n));
+        if (!need) continue;
+        const beforeA = ca.candidates.length, beforeB = cb.candidates.length;
+        ca.candidates = ca.candidates.filter(n => only.has(n));
+        cb.candidates = cb.candidates.filter(n => only.has(n));
+        if (ca.candidates.length < beforeA || cb.candidates.length < beforeB) {
+          if (logStep) logStep('隐性数对', `${ca.row}${ca.col},${cb.row}${cb.col}`, ca.box,
+            `仅保留候选 ${d1},${d2}`, `隐性数对：${unitName}中数字 ${d1},${d2} 只在这两格，两格仅保留 ${d1},${d2}`, false);
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  for (let i = 0; i < 9; i++) {
+    if (tryUnit(board.cells[i].slice(), `第${ROW_LETTERS[i]}行`)) return { applied: true };
+  }
+  for (let j = 0; j < 9; j++) {
+    const colCells = Array.from({ length: 9 }, (_, i) => board.cells[i][j]);
+    if (tryUnit(colCells, `第${j + 1}列`)) return { applied: true };
+  }
+  for (let bi = 0; bi < 9; bi++) {
+    if (tryUnit(board.getBoxCells(bi), BOX_NAMES[bi])) return { applied: true };
+  }
+  return { applied: false };
+}
+
+/**
+ * 隐性三元组：同一单元内某三个数字只出现在相同的三格，则这三格只保留这三个候选
+ */
+function applyHiddenTriple(board, logStep) {
+  const tryUnit = (cells, unitName) => {
+    const empty = cells.filter(c => !c.isFilled);
+    if (empty.length < 3) return false;
+    for (const d1 of DIGITS) {
+      const pos1 = empty.filter(c => c.candidates.includes(d1));
+      if (pos1.length < 2 || pos1.length > 3) continue;
+      for (const d2 of DIGITS) {
+        if (d2 <= d1) continue;
+        const pos2 = empty.filter(c => c.candidates.includes(d2));
+        if (pos2.length < 2 || pos2.length > 3) continue;
+        for (const d3 of DIGITS) {
+          if (d3 <= d2) continue;
+          const pos3 = empty.filter(c => c.candidates.includes(d3));
+          if (pos3.length < 2 || pos3.length > 3) continue;
+          const union = new Set([...pos1, ...pos2, ...pos3]);
+          if (union.size !== 3) continue;
+          const tri = [...union];
+          const only = new Set([d1, d2, d3]);
+          let changed = false;
+          for (const cell of tri) {
+            const before = cell.candidates.length;
+            cell.candidates = cell.candidates.filter(n => only.has(n));
+            if (cell.candidates.length < before) changed = true;
+          }
+          if (changed && logStep) {
+            logStep('隐性三元组', tri.map(x => `${x.row}${x.col}`).join(','), tri[0].box,
+              `三格仅保留候选 ${d1},${d2},${d3}`, `隐性三元组：${unitName}中数字 ${d1},${d2},${d3} 只在这三格，三格仅保留`, false);
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+  for (let i = 0; i < 9; i++) {
+    if (tryUnit(board.cells[i].slice(), `第${ROW_LETTERS[i]}行`)) return { applied: true };
+  }
+  for (let j = 0; j < 9; j++) {
+    const colCells = Array.from({ length: 9 }, (_, i) => board.cells[i][j]);
+    if (tryUnit(colCells, `第${j + 1}列`)) return { applied: true };
+  }
+  for (let bi = 0; bi < 9; bi++) {
+    if (tryUnit(board.getBoxCells(bi), BOX_NAMES[bi])) return { applied: true };
+  }
+  return { applied: false };
+}
+
+/**
+ * X-Wing：某数字在两行中只出现在相同两列（或两列中只出现在相同两行），则从该两列（或两行）其余格排除该数字
+ */
+function applyXWing(board, logStep) {
+  for (const num of DIGITS) {
+    const rowCols = []; // rowCols[i] = 第 i 行中数字 num 的候选列索引集合
+    for (let i = 0; i < 9; i++) {
+      const cols = [];
+      for (let j = 0; j < 9; j++) {
+        const c = board.cells[i][j];
+        if (!c.isFilled && c.candidates.includes(num)) cols.push(j);
+      }
+      if (cols.length === 2) rowCols.push({ row: i, cols: cols.sort((a, b) => a - b) });
+    }
+    for (let a = 0; a < rowCols.length; a++) {
+      for (let b = a + 1; b < rowCols.length; b++) {
+        const ra = rowCols[a], rb = rowCols[b];
+        if (ra.cols[0] !== rb.cols[0] || ra.cols[1] !== rb.cols[1]) continue;
+        const [c1, c2] = ra.cols;
+        let changed = false;
+        for (let i = 0; i < 9; i++) {
+          if (i === ra.row || i === rb.row) continue;
+          for (const j of [c1, c2]) {
+            const cell = board.cells[i][j];
+            if (!cell.isFilled && cell.candidates.includes(num)) {
+              cell.candidates = cell.candidates.filter(x => x !== num);
+              changed = true;
+            }
+          }
+        }
+        if (changed && logStep) {
+          logStep('X-Wing', `行${ROW_LETTERS[ra.row]},${ROW_LETTERS[rb.row]}列${c1+1},${c2+1}`, '-',
+            `数字${num}从第${c1+1},${c2+1}列其他格排除`, `X-Wing：数字${num}在第${ROW_LETTERS[ra.row]},${ROW_LETTERS[rb.row]}行仅在第${c1+1},${c2+1}列，从该两列其他行排除`, false);
+          return { applied: true };
+        }
+      }
+    }
+    const colRows = [];
+    for (let j = 0; j < 9; j++) {
+      const rows = [];
+      for (let i = 0; i < 9; i++) {
+        const c = board.cells[i][j];
+        if (!c.isFilled && c.candidates.includes(num)) rows.push(i);
+      }
+      if (rows.length === 2) colRows.push({ col: j, rows: rows.sort((a, b) => a - b) });
+    }
+    for (let a = 0; a < colRows.length; a++) {
+      for (let b = a + 1; b < colRows.length; b++) {
+        const ca = colRows[a], cb = colRows[b];
+        if (ca.rows[0] !== cb.rows[0] || ca.rows[1] !== cb.rows[1]) continue;
+        const [r1, r2] = ca.rows;
+        let changed = false;
+        for (let j = 0; j < 9; j++) {
+          if (j === ca.col || j === cb.col) continue;
+          for (const i of [r1, r2]) {
+            const cell = board.cells[i][j];
+            if (!cell.isFilled && cell.candidates.includes(num)) {
+              cell.candidates = cell.candidates.filter(x => x !== num);
+              changed = true;
+            }
+          }
+        }
+        if (changed && logStep) {
+          logStep('X-Wing', `列${ca.col+1},${cb.col+1}行${ROW_LETTERS[r1]},${ROW_LETTERS[r2]}`, '-',
+            `数字${num}从第${ROW_LETTERS[r1]},${ROW_LETTERS[r2]}行其他格排除`, `X-Wing：数字${num}在第${ca.col+1},${cb.col+1}列仅在第${ROW_LETTERS[r1]},${ROW_LETTERS[r2]}行，从该两行其他列排除`, false);
+          return { applied: true };
+        }
+      }
+    }
+  }
+  return { applied: false };
+}
+
+/**
+ * Swordfish：某数字在三行中只出现在同一组三列（或三列中只出现在同一组三行），则从该三列（或三行）其余格排除该数字
+ */
+function applySwordfish(board, logStep) {
+  for (const num of DIGITS) {
+    const rowCols = [];
+    for (let i = 0; i < 9; i++) {
+      const cols = [];
+      for (let j = 0; j < 9; j++) {
+        const c = board.cells[i][j];
+        if (!c.isFilled && c.candidates.includes(num)) cols.push(j);
+      }
+      if (cols.length >= 2 && cols.length <= 3) rowCols.push({ row: i, cols: [...new Set(cols)].sort((a, b) => a - b) });
+    }
+    if (rowCols.length < 3) continue;
+    for (let a = 0; a < rowCols.length; a++) {
+      for (let b = a + 1; b < rowCols.length; b++) {
+        for (let c = b + 1; c < rowCols.length; c++) {
+          const allCols = new Set([...rowCols[a].cols, ...rowCols[b].cols, ...rowCols[c].cols]);
+          if (allCols.size !== 3) continue;
+          const colList = [...allCols];
+          let changed = false;
+          for (let i = 0; i < 9; i++) {
+            if (i === rowCols[a].row || i === rowCols[b].row || i === rowCols[c].row) continue;
+            for (const j of colList) {
+              const cell = board.cells[i][j];
+              if (!cell.isFilled && cell.candidates.includes(num)) {
+                cell.candidates = cell.candidates.filter(x => x !== num);
+                changed = true;
+              }
+            }
+          }
+          if (changed && logStep) {
+            logStep('Swordfish', `行${ROW_LETTERS[rowCols[a].row]},${ROW_LETTERS[rowCols[b].row]},${ROW_LETTERS[rowCols[c].row]}列${colList.map(x=>x+1).join(',')}`, '-',
+              `数字${num}从该三列其他行排除`, `Swordfish：数字${num}在三行中仅分布于三列，从该三列其他行排除`, false);
+            return { applied: true };
+          }
+        }
+      }
+    }
+    const colRows = [];
+    for (let j = 0; j < 9; j++) {
+      const rows = [];
+      for (let i = 0; i < 9; i++) {
+        const c = board.cells[i][j];
+        if (!c.isFilled && c.candidates.includes(num)) rows.push(i);
+      }
+      if (rows.length >= 2 && rows.length <= 3) colRows.push({ col: j, rows: [...new Set(rows)].sort((a, b) => a - b) });
+    }
+    if (colRows.length < 3) continue;
+    for (let a = 0; a < colRows.length; a++) {
+      for (let b = a + 1; b < colRows.length; b++) {
+        for (let c = b + 1; c < colRows.length; c++) {
+          const allRows = new Set([...colRows[a].rows, ...colRows[b].rows, ...colRows[c].rows]);
+          if (allRows.size !== 3) continue;
+          const rowList = [...allRows];
+          let changed = false;
+          for (let j = 0; j < 9; j++) {
+            if (j === colRows[a].col || j === colRows[b].col || j === colRows[c].col) continue;
+            for (const i of rowList) {
+              const cell = board.cells[i][j];
+              if (!cell.isFilled && cell.candidates.includes(num)) {
+                cell.candidates = cell.candidates.filter(x => x !== num);
+                changed = true;
+              }
+            }
+          }
+          if (changed && logStep) {
+            logStep('Swordfish', `列${colRows[a].col+1},${colRows[b].col+1},${colRows[c].col+1}行${rowList.map(r=>ROW_LETTERS[r]).join(',')}`, '-',
+              `数字${num}从该三行其他列排除`, `Swordfish：数字${num}在三列中仅分布于三行，从该三行其他列排除`, false);
+            return { applied: true };
+          }
+        }
+      }
+    }
+  }
+  return { applied: false };
+}
+
 // ==================== 基础推理一轮（唯一 → 排除 → 多数对） ====================
 function runBasicStep(board, stepIndex, logList) {
   const logStep = (method, cellDesc, box, fillDesc, detail, triggerLoop) => {
@@ -405,6 +752,36 @@ function runBasicStep(board, stepIndex, logList) {
   if (r.applied) return { done: true, conflict: false };
 
   return { done: false, conflict: false };
+}
+
+// ==================== 进阶推理一轮（裸三元/四元、隐性数对/三元、X-Wing、Swordfish） ====================
+function runAdvancedStep(board, stepIndex, logList) {
+  const logStep = (method, cellDesc, box, fillDesc, detail) => {
+    logList.push({
+      步骤: stepIndex,
+      方法: method,
+      单元格: cellDesc,
+      宫: box,
+      候选数变化或填入: fillDesc,
+      详情: detail,
+      验证结果: '通过',
+      触发循环: true
+    });
+  };
+
+  let r = applyNakedTriple(board, logStep);
+  if (r.applied) return { done: true };
+  r = applyNakedQuad(board, logStep);
+  if (r.applied) return { done: true };
+  r = applyHiddenPair(board, logStep);
+  if (r.applied) return { done: true };
+  r = applyHiddenTriple(board, logStep);
+  if (r.applied) return { done: true };
+  r = applyXWing(board, logStep);
+  if (r.applied) return { done: true };
+  r = applySwordfish(board, logStep);
+  if (r.applied) return { done: true };
+  return { done: false };
 }
 
 // ==================== 试错：选候选数最少的空格，试填一个候选 ====================
@@ -507,6 +884,70 @@ function solveSudokuFun2(flat81, options) {
     return { solved: true, finalBoard: board.toGrid(), log: logList, steps: stepRecords };
   }
 
+  // 进阶推理与基础推理交替，直到两者都无法再推进
+  for (;;) {
+    let advancedDone = false;
+    for (;;) {
+      t0 = Date.now();
+      const advResult = runAdvancedStep(board, stepIndex, logList);
+      const advDuration = Date.now() - t0;
+      stepIndex++;
+      if (advResult.done) {
+        advancedDone = true;
+        if (onStep) {
+          const rec = { board: board.toGrid(), logEntry: logList[logList.length - 1], durationMs: advDuration };
+          stepRecords.push(rec);
+          onStep(rec.board, rec.logEntry, rec.durationMs);
+        }
+        continue;
+      }
+      break;
+    }
+    if (board.isComplete()) {
+      logList.push({ 步骤: stepIndex, 方法: '完成', 单元格: '-', 宫: '-', 详情: '进阶推理后已填满全部格子', 验证结果: '通过', 触发循环: false });
+      if (onStep) {
+        const rec = { board: board.toGrid(), logEntry: logList[logList.length - 1], durationMs: 0 };
+        stepRecords.push(rec);
+        onStep(rec.board, rec.logEntry, rec.durationMs);
+      }
+      return { solved: true, finalBoard: board.toGrid(), log: logList, steps: stepRecords };
+    }
+    if (!advancedDone) break;
+    for (;;) {
+      t0 = Date.now();
+      const result = runBasicStep(board, stepIndex, logList);
+      const duration = Date.now() - t0;
+      stepIndex++;
+      if (result.conflict) {
+        logList.push({ 步骤: stepIndex, 方法: '矛盾', 单元格: '-', 宫: '-', 详情: '进阶后基础推理发现矛盾', 验证结果: '失败' });
+        if (onStep) {
+          const rec = { board: board.toGrid(), logEntry: logList[logList.length - 1], durationMs: duration };
+          stepRecords.push(rec);
+          onStep(rec.board, rec.logEntry, rec.durationMs);
+        }
+        return { solved: false, finalBoard: null, log: logList, steps: stepRecords };
+      }
+      if (result.done) {
+        if (onStep) {
+          const rec = { board: board.toGrid(), logEntry: logList[logList.length - 1], durationMs: duration };
+          stepRecords.push(rec);
+          onStep(rec.board, rec.logEntry, rec.durationMs);
+        }
+        continue;
+      }
+      break;
+    }
+    if (board.isComplete()) {
+      logList.push({ 步骤: stepIndex, 方法: '完成', 单元格: '-', 宫: '-', 详情: '进阶推理后已填满全部格子', 验证结果: '通过', 触发循环: false });
+      if (onStep) {
+        const rec = { board: board.toGrid(), logEntry: logList[logList.length - 1], durationMs: 0 };
+        stepRecords.push(rec);
+        onStep(rec.board, rec.logEntry, rec.durationMs);
+      }
+      return { solved: true, finalBoard: board.toGrid(), log: logList, steps: stepRecords };
+    }
+  }
+
   // 试错阶段
   function tryGuess(snap, depth, tryLog) {
     if (snap.isComplete()) return snap;
@@ -547,6 +988,23 @@ function solveSudokuFun2(flat81, options) {
         if (res.done) {
           if (onStep) {
             const rec = { board: current.toGrid(), logEntry: tryLog[tryLog.length - 1], durationMs: stepDuration };
+            stepRecords.push(rec);
+            onStep(rec.board, rec.logEntry, rec.durationMs);
+          }
+          continue;
+        }
+        break;
+      }
+      if (current.isComplete()) return current;
+      if (current.hasConflict()) continue;
+      for (;;) {
+        t0 = Date.now();
+        const advRes = runAdvancedStep(current, stepIndex, tryLog);
+        const advDuration = Date.now() - t0;
+        stepIndex++;
+        if (advRes.done) {
+          if (onStep) {
+            const rec = { board: current.toGrid(), logEntry: tryLog[tryLog.length - 1], durationMs: advDuration };
             stepRecords.push(rec);
             onStep(rec.board, rec.logEntry, rec.durationMs);
           }
